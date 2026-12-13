@@ -999,6 +999,7 @@
         del.className = "delete";
         del.textContent = "삭제";
         del.onclick = function () {
+          if (!confirm("'" + book.title + "' 독서 기록을 삭제할까요?\n삭제하면 되돌릴 수 없어요.")) return;
           books.splice(i, 1);
           saveBooks(books);
           showBooks();
@@ -1115,6 +1116,7 @@
           del.className = "delete";
           del.textContent = "삭제";
           del.onclick = function () {
+            if (!confirm(s.date + " 걸음수(" + comma(s.count) + "보) 기록을 삭제할까요?\n삭제하면 되돌릴 수 없어요.")) return;
             steps.splice(i, 1);
             saveSteps();
             showSteps();
@@ -1742,6 +1744,7 @@
       del.className = "delete";
       del.textContent = "삭제";
       del.onclick = function () {
+        if (!confirm(d.date + (d.place ? " " + d.place : "") + " 술모임 기록을 삭제할까요?\n삭제하면 되돌릴 수 없어요.")) return;
         drinks.splice(drinks.indexOf(d), 1);
         saveDrinks();
         showDrinks();
