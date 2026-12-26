@@ -396,6 +396,22 @@
       color: #333;
     }
     .step-pager button:disabled { opacity: 0.35; }
+    /* 아이폰 걸음 수 자동 입력 */
+    .step-paste {
+      width: 100%;
+      margin: 0 0 8px;
+      padding: 12px;
+    }
+    .step-ask {
+      background: #f8f6f1;
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    .step-ask p { margin: 0 0 8px; }
+    .step-ask div { display: flex; gap: 8px; }
+    .step-ask button { flex: 1; margin: 0; padding: 10px; }
+    .step-ask .keep { background: #ccc; color: #333; }
     .quote {
       margin: 8px 0 20px;
       padding: 4px 0;
@@ -463,6 +479,17 @@
     <section class="books">
       <h2>🚶 나의 걸음 수 기록장</h2>
       <p class="goal">하루 목표: 8,000보 (달성하면 🦁)</p>
+
+      <!-- 아이폰 단축어가 복사해 둔 걸음 수를 넣는 버튼과 결과 안내 -->
+      <button type="button" id="step-paste" class="step-paste">📱 아이폰 걸음 수 넣기</button>
+      <p id="step-auto-status" class="goal" role="status" hidden></p>
+      <div id="step-ask" class="step-ask" hidden>
+        <p id="step-ask-text"></p>
+        <div>
+          <button type="button" id="step-ask-keep" class="keep">그대로 두기</button>
+          <button type="button" id="step-ask-change">아이폰 숫자로 바꾸기</button>
+        </div>
+      </div>
 
       <!-- 손목닥터 캡처를 올리면 날짜와 걸음 수를 읽어서 아래 칸을 채워줘요 -->
       <label class="photo-label" for="step-shot">📷 손목닥터 캡처로 입력하기</label>
@@ -1048,16 +1075,22 @@
     const GOAL = 8000; // 하루 목표 걸음 수 (바꾸고 싶으면 이 숫자만 고치면 돼요)
 
     let steps;
-    try {
-      steps = JSON.parse(localStorage.getItem(STEP_KEY)) || [];
-    } catch (e) {
-      steps = [];
+    function loadSteps() {
+      try {
+        steps = JSON.parse(localStorage.getItem(STEP_KEY)) || [];
+      } catch (e) {
+        steps = steps || [];
+      }
     }
+    loadSteps();
 
     function saveSteps() {
       try {
         localStorage.setItem(STEP_KEY, JSON.stringify(steps));
-      } catch (e) {}
+        return true;
+      } catch (e) {
+        return false;
+      }
     }
 
     // 숫자에 쉼표 넣기: 8500 → 8,500
@@ -1220,6 +1253,113 @@
 
     document.getElementById("step-date").value = today();
     showSteps();
+
+    // ===== 아이폰 걸음 수 자동 입력 =====
+    // 아이폰 단축어가 건강 앱의 걸음 수를 두 가지 방법으로 보내 줘요.
+    //  1) 주소로: .../hi-claude/#steps=8532  (날짜가 없으면 오늘로 적어요)
+    //  2) 복사로: "걸음 2026. 12. 26. 오후 9:30 8532" 를 복사해 두고 📱 버튼을 눌러요
+    // # 뒤의 숫자는 인터넷으로 보내지지 않고 이 브라우저 안에서만 읽어요.
+
+    // 받은 글에서 날짜와 걸음 수를 읽어요. 확실하지 않으면 null을 돌려줘요
+    function readSentSteps(text, needDate) {
+      const dates = text.match(/20\d{2}\s*[.\-\/년]\s*\d{1,2}\s*[.\-\/월]\s*\d{1,2}(?!\d)/g) || [];
+      if (dates.length > 1 || (needDate && !dates.length)) return null;
+      const date = dates.length ? findDate(dates[0]) : today();
+      // 2월 31일처럼 없는 날짜와 아직 오지 않은 날짜는 받지 않아요
+      const d = new Date(date + "T00:00:00");
+      if (isNaN(d) || ymd(d) !== date || date > today()) return null;
+
+      const rest = text
+        .replace(dates[0] || "", " ")
+        .replace(/T?\d{1,2}:\d{2}(:\d{2})?([+-]\d{2}:?\d{2}|Z)?/g, " ") // 시간은 빼요
+        .replace(/(\d),(?=\d{3}(?!\d))/g, "$1");
+      const nums = rest.match(/\d+(\.\d+)?/g) || [];
+      if (nums.length !== 1) return null; // 숫자가 여러 개면 어느 것인지 알 수 없어요
+      const count = Math.round(Number(nums[0]));
+      if (count < 1 || count > 200000) return null;
+      return { date: date, count: count };
+    }
+
+    function showAutoStatus(text, isError) {
+      const status = document.getElementById("step-auto-status");
+      status.className = isError ? "error" : "goal";
+      status.textContent = text;
+      status.hidden = false;
+    }
+
+    // 하루에 하나만 남겨요. auto 표시는 아이폰에서 자동으로 온 숫자라는 뜻이에요
+    function putAutoStep(sent) {
+      steps = steps.filter(function (s) { return s.date !== sent.date; });
+      steps.push({ date: sent.date, count: sent.count, auto: true });
+      const saved = saveSteps();
+      showSteps();
+      if (saved) showAutoStatus("📱 " + sent.date + " 아이폰 걸음 수 " + comma(sent.count) + "보를 기록했어요.");
+      else showAutoStatus("저장 공간이 모자라서 걸음 수를 저장하지 못했어요.", true);
+    }
+
+    function receiveSteps(sent) {
+      loadSteps(); // 다른 창에서 적은 기록을 놓치지 않게 다시 읽어요
+      showSteps();
+      const ask = document.getElementById("step-ask");
+      ask.hidden = true;
+      const old = steps.find(function (s) { return s.date === sent.date; });
+      if (!old || (old.auto && sent.count > old.count)) {
+        putAutoStep(sent);
+        return;
+      }
+      if (old.count === sent.count || old.auto) {
+        showAutoStatus("📱 " + sent.date + " 걸음 수는 이미 " + comma(old.count) + "보로 기록돼 있어요.");
+        return;
+      }
+      // 직접 적었거나 손목닥터로 넣은 숫자는 묻지 않고 바꾸지 않아요
+      document.getElementById("step-auto-status").hidden = true;
+      document.getElementById("step-ask-text").textContent =
+        sent.date + "에 이미 " + comma(old.count) + "보가 적혀 있어요. 아이폰 걸음 수는 " + comma(sent.count) + "보예요. 어떻게 할까요?";
+      document.getElementById("step-ask-keep").onclick = function () {
+        ask.hidden = true;
+        showAutoStatus(sent.date + " 기록을 그대로 두었어요.");
+      };
+      document.getElementById("step-ask-change").onclick = function () {
+        ask.hidden = true;
+        loadSteps();
+        putAutoStep(sent);
+      };
+      ask.hidden = false;
+    }
+
+    function receiveFromAddress() {
+      if (!location.hash.startsWith("#steps=")) return;
+      let text = location.hash.slice(7);
+      // 새로 고칠 때 또 들어오지 않게 주소에서 지워요
+      history.replaceState(null, "", location.pathname + location.search);
+      try { text = decodeURIComponent(text); } catch (e) {}
+      const sent = readSentSteps(text, false);
+      if (sent) receiveSteps(sent);
+      else showAutoStatus("아이폰이 보낸 걸음 수를 읽지 못했어요. 기록은 바뀌지 않았어요.", true);
+      document.getElementById("step-paste").scrollIntoView({ block: "center" });
+    }
+    receiveFromAddress();
+    window.addEventListener("hashchange", receiveFromAddress);
+
+    document.getElementById("step-paste").onclick = async function () {
+      let text;
+      try {
+        text = await navigator.clipboard.readText();
+      } catch (e) {
+        showAutoStatus("걸음 수를 붙여넣지 못했어요. 버튼을 다시 누르고, '붙여넣기'가 뜨면 눌러 주세요.", true);
+        return;
+      }
+      const sent = text.includes("걸음") ? readSentSteps(text, true) : null;
+      if (sent) receiveSteps(sent);
+      else showAutoStatus("복사된 걸음 수가 없어요. 아이폰에서 걸음 수 단축어를 먼저 실행해 주세요.", true);
+    };
+
+    // 열어 둔 창으로 돌아오면 다른 창에서 적은 걸음 수도 보이게 다시 읽어요
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState !== "visible") return;
+      loadSteps();
+      showSteps();
+    });
 
     // ===== 손목닥터 캡처 읽기 (글자 인식, OCR) =====
     // 사진 속 글자는 Tesseract.js라는 도구가 이 브라우저 안에서 읽어요.
