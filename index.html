@@ -413,6 +413,22 @@
       .quote p { font-size: min(17px, calc((100vw - 16px - 24px) / 26)); }
     }
     .quote footer { font-size: 0.85em; opacity: 0.7; }
+
+    /* 기록 백업과 복원 */
+    .backup-buttons {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .backup-buttons button {
+      flex: 1 1 160px;
+      margin: 0;
+      padding: 12px;
+    }
+    .backup-buttons .restore {
+      background: #ccc;
+      color: #333;
+    }
   </style>
 </head>
 
@@ -526,6 +542,20 @@
       <p id="drink-error" class="error" hidden></p>
       <p id="drink-empty" class="empty">아직 추억이 없어요. 친구와 함께한 날의 사진을 올려 보세요!</p>
       <ul id="drink-list" class="book-list"></ul>
+    </section>
+
+    <!-- 기록 백업: 모든 기록을 파일 하나로 저장하고, 그 파일로 되살리는 곳 -->
+    <section class="books">
+      <h2>💾 기록 백업</h2>
+      <p class="goal">기록은 지금 쓰는 브라우저 안에만 있어요. 가끔 파일로 백업해 두면 핸드폰을 바꿔도 되살릴 수 있어요.</p>
+      <div class="backup-buttons">
+        <button type="button" id="backup-save">백업 파일 만들기</button>
+        <button type="button" id="backup-open" class="restore">백업 파일로 복원하기</button>
+      </div>
+      <input id="backup-file" type="file" accept=".json,.txt,application/json,text/plain" aria-label="백업 파일 고르기" hidden>
+      <p id="backup-status" class="goal" role="status" style="margin-top: 12px" hidden></p>
+      <p id="backup-last" class="hint" style="margin-top: 12px"></p>
+      <p class="hint">🔒 백업 파일에는 사진과 함께한 사람 이름도 들어 있어요. 나만 볼 수 있는 곳에 보관하세요.</p>
     </section>
 
   </div>
@@ -1852,6 +1882,205 @@
     resetDrinkRows();
     showDrinks();
     updateRoundHint();
+
+    // ===== 기록 백업과 복원 =====
+    // 독서·걸음 수·술자리 기록을 파일 하나로 저장하고, 그 파일로 되살려요
+    const BACKUP_APP = "my-record-book";
+    const BACKUP_VERSION = 1; // 백업 파일 모양이 바뀌면 이 숫자를 올려요
+    const LAST_BACKUP_KEY = "my-last-backup";
+
+    function showBackupStatus(text, isError) {
+      const status = document.getElementById("backup-status");
+      status.className = isError ? "error" : "goal";
+      status.textContent = text;
+      status.hidden = false;
+    }
+
+    function showLastBackup() {
+      let last = null;
+      try { last = localStorage.getItem(LAST_BACKUP_KEY); } catch (e) {}
+      document.getElementById("backup-last").textContent =
+        last ? "마지막으로 백업 파일을 만든 날: " + last : "아직 백업 파일을 만든 적이 없어요.";
+    }
+
+    function countText(b, s, d) {
+      return "독서 " + b + "건, 걸음 수 " + s + "건, 술자리 " + d + "건";
+    }
+
+    document.getElementById("backup-save").onclick = async function () {
+      if (!books.length && !steps.length && !drinks.length) {
+        showBackupStatus("아직 백업할 기록이 없어요.");
+        return;
+      }
+      const name = "나의기록장-백업-" + today() + ".json";
+      const text = JSON.stringify({
+        app: BACKUP_APP,
+        version: BACKUP_VERSION,
+        savedAt: new Date().toISOString(),
+        books: books,
+        steps: steps,
+        drinks: drinks
+      });
+      const file = new File([text], name, { type: "application/json" });
+
+      // 아이폰·아이패드에서는 공유 창을 열어 '파일에 저장'을 고를 수 있게 해요
+      let shared = false;
+      const isTouch = window.matchMedia("(pointer: coarse)").matches;
+      if (isTouch && navigator.canShare && navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file] });
+          shared = true;
+        } catch (e) {
+          if (e.name === "AbortError") {
+            showBackupStatus("백업을 취소했어요. 파일은 저장되지 않았어요.");
+            return;
+          }
+          // 공유가 안 되면 아래에서 내려받기로 저장해요
+        }
+      }
+      if (!shared) {
+        const url = URL.createObjectURL(file);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+      }
+
+      try { localStorage.setItem(LAST_BACKUP_KEY, today()); } catch (e) {}
+      showLastBackup();
+      showBackupStatus("백업 파일을 만들었어요. (" + countText(books.length, steps.length, drinks.length) + ") " +
+        (shared ? "고른 곳에 파일이 있는지 확인해 주세요." : "다운로드 폴더에 " + name + " 파일이 있는지 확인해 주세요."));
+    };
+
+    // ----- 백업 파일 속 기록 확인하기 -----
+    // 모양이 맞는 기록만 정해진 칸으로 옮겨 담고, 잘못된 기록은 null을 돌려줘요
+    function asText(v) { return typeof v === "string" ? v : ""; }
+    function asPhoto(v) { return /^data:image\//.test(asText(v)) ? v : ""; }
+    function isDate(v) { return /^\d{4}-\d{2}-\d{2}$/.test(asText(v)); }
+
+    function cleanBook(b) {
+      if (!b || !isDate(b.date) || !asText(b.title)) return null;
+      return { title: b.title, date: b.date, note: asText(b.note), photo: asPhoto(b.photo) };
+    }
+
+    function cleanStep(s) {
+      if (!s || !isDate(s.date) || !Number.isFinite(s.count) || s.count <= 0) return null;
+      return { date: s.date, count: s.count };
+    }
+
+    function cleanDrink(d) {
+      if (!d || !isDate(d.date) || !asText(d.place)) return null;
+      return {
+        date: d.date,
+        time: asText(d.time),
+        place: d.place,
+        menu: asText(d.menu),
+        cost: Number.isFinite(d.cost) ? d.cost : 0,
+        with: asText(d.with),
+        drinks: (Array.isArray(d.drinks) ? d.drinks : [])
+          .filter(function (x) { return x && asText(x.type) && Number.isFinite(x.count) && x.count > 0; })
+          .map(function (x) { return { type: x.type, count: x.count }; }),
+        photo: asPhoto(d.photo)
+      };
+    }
+
+    // 지금 없는 기록만 골라요 (모든 칸이 똑같은 기록은 이미 있는 것으로 봐요)
+    function onlyNew(incoming, current, clean) {
+      const have = new Set(current.map(function (x) { return JSON.stringify(clean(x)); }));
+      return incoming.filter(function (x) { return !have.has(JSON.stringify(x)); });
+    }
+
+    // 세 기록을 한꺼번에 저장해요. 하나라도 실패하면 모두 원래대로 돌려놓아요
+    function saveAll(newBooks, newSteps, newDrinks) {
+      const items = [[STORAGE_KEY, newBooks], [STEP_KEY, newSteps], [DRINK_KEY, newDrinks]];
+      let before = [];
+      try {
+        before = items.map(function (it) { return [it[0], localStorage.getItem(it[0])]; });
+        items.forEach(function (it) { localStorage.setItem(it[0], JSON.stringify(it[1])); });
+        return true;
+      } catch (e) {
+        // 자리를 먼저 비운 다음 원래 기록을 다시 넣어요
+        before.forEach(function (it) { localStorage.removeItem(it[0]); });
+        before.forEach(function (it) { if (it[1] !== null) localStorage.setItem(it[0], it[1]); });
+        return false;
+      }
+    }
+
+    document.getElementById("backup-open").onclick = function () {
+      document.getElementById("backup-file").click();
+    };
+
+    document.getElementById("backup-file").addEventListener("change", async function (event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      let data = null;
+      try {
+        data = JSON.parse(await file.text());
+      } catch (e) {}
+      event.target.value = ""; // 같은 파일을 다시 골라도 동작하게 비워요
+
+      if (!data || data.app !== BACKUP_APP || ![data.books, data.steps, data.drinks].every(Array.isArray)) {
+        showBackupStatus("나의 기록장 백업 파일이 아니거나 파일이 손상됐어요. 지금 기록은 그대로예요.", true);
+        return;
+      }
+      if (data.version > BACKUP_VERSION) {
+        showBackupStatus("더 새로운 기록장에서 만든 파일이에요. 페이지를 새로 고친 다음 다시 해 주세요. 지금 기록은 그대로예요.", true);
+        return;
+      }
+
+      const fileBooks = data.books.map(cleanBook).filter(Boolean);
+      const fileSteps = data.steps.map(cleanStep).filter(Boolean);
+      const fileDrinks = data.drinks.map(cleanDrink).filter(Boolean);
+      const broken = data.books.length + data.steps.length + data.drinks.length
+        - fileBooks.length - fileSteps.length - fileDrinks.length;
+
+      const addBooks = onlyNew(fileBooks, books, cleanBook);
+      const addDrinks = onlyNew(fileDrinks, drinks, cleanDrink);
+      // 걸음 수는 하루에 하나라서, 이미 적은 날짜는 지금 숫자를 그대로 둬요
+      const stepByDate = new Map(steps.map(function (s) { return [s.date, s.count]; }));
+      const addSteps = fileSteps.filter(function (s) { return !stepByDate.has(s.date); });
+      const keptSteps = fileSteps.filter(function (s) {
+        return stepByDate.has(s.date) && stepByDate.get(s.date) !== s.count;
+      }).length;
+
+      const notes =
+        (keptSteps ? " 걸음 수가 서로 다른 " + keptSteps + "일은 지금 숫자를 그대로 둬요." : "") +
+        (broken ? " 읽을 수 없는 기록 " + broken + "건은 빼요." : "");
+
+      if (!addBooks.length && !addSteps.length && !addDrinks.length) {
+        showBackupStatus("새로 추가할 기록이 없어요." + notes);
+        return;
+      }
+      const summary = countText(addBooks.length, addSteps.length, addDrinks.length);
+      if (!confirm("백업 파일에서 " + summary + "을 추가할까요?\n지금 있는 기록은 지워지거나 바뀌지 않아요." + (notes ? "\n" + notes.trim() : ""))) {
+        showBackupStatus("복원을 취소했어요. 지금 기록은 그대로예요.");
+        return;
+      }
+
+      // 책은 최근 날짜가 위로 오게 섞어요 (걸음 수와 술자리는 화면에 그릴 때 정렬돼요)
+      const newBooks = books.length && addBooks.length
+        ? books.concat(addBooks).sort(function (a, b) { return b.date.localeCompare(a.date); })
+        : books.concat(addBooks);
+      const newSteps = steps.concat(addSteps);
+      const newDrinks = drinks.concat(addDrinks);
+      if (!saveAll(newBooks, newSteps, newDrinks)) {
+        showBackupStatus("저장 공간이 모자라서 복원하지 못했어요. 지금 기록은 그대로예요.", true);
+        return;
+      }
+      books = newBooks;
+      steps = newSteps;
+      drinks = newDrinks;
+      showBooks();
+      showSteps();
+      showDrinks();
+      updateRoundHint();
+      showBackupStatus("복원했어요. 추가한 기록: " + summary + "." + notes);
+    });
+
+    showLastBackup();
   </script>
 </body>
 </html>
